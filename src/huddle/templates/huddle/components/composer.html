@@ -1,8 +1,10 @@
-{% load i18n %}
+{% load i18n huddle %}
 {% if can_post %}
 <form id="huddle-composer" class="huddle-composer" hx-post="{% url 'huddle:post' channel.pk %}" hx-swap="outerHTML">
   {% csrf_token %}
+  {{ form.non_field_errors }}
   {% include "huddle/components/composer_fields.html" %}
+  {% composer_extensions channel %}
   <button type="submit" class="huddle-button">{% translate "Send" %}</button>
 </form>
 {% endif %}

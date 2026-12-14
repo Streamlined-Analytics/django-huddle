@@ -18,6 +18,9 @@ Slack-style team chat for Django: **channels, direct messages, threads,
 - **Your permissions.** One policy class decides every visibility and action
   check. Attach channels to your own objects (projects, teams) and say who can
   see them.
+- **Extension points.** Add your own fields to the composer (and refuse a
+  post), badges to messages and panels to threads, and link straight to an
+  open thread, without overriding templates or subclassing views.
 - **Bring your own frontend, or don't.** It ships a working htmx UI whose every
   piece is an overridable template. There's also a REST API, and a JSON
   websocket mode for React, mobile or anything else.
@@ -311,6 +314,137 @@ def notify_mention(sender, message, user, **kwargs):
     notify([user], "chat.mention", target=message)
 ```
 
+## Extending the composer, messages and threads
+
+Three supported hooks let a host add its own behaviour to chat without
+overriding huddle's templates or subclassing its views.
+
+### Composer extensions: extra fields, and refusing a post
+
+A `ComposerExtension` adds a form to the message composer and the thread
+reply composer, gets its cleaned data when a message is posted, and can refuse
+the post. Here, a "Needs sign-off" tick that must name someone, offered in
+project channels, relabelled in threads and absent from direct messages:
+
+```python
+from django import forms
+from huddle.composer import ComposerExtension
+from huddle.exceptions import PostRefusedError
+
+
+class SignOffForm(forms.Form):
+    needs_sign_off = forms.BooleanField(required=False, label="Needs sign-off")
+
+
+class SignOffExtension(ComposerExtension):
+    name = "sign-off"
+    template_name = "myapp/sign_off_field.html"  # optional; the default draws each field
+
+    def get_form(self, composer, data=None):
+        if not isinstance(composer.channel.scope, Project):
+            return None  # nothing in DMs or unscoped channels
+        form = SignOffForm(data)
+        if composer.is_reply:  # composer.thread is the thread's top message
+            form.fields["needs_sign_off"].label = "Ask for sign-off again"
+        return form
+
+    def clean(self, composer, form, draft):  # before posting
+        if form.cleaned_data["needs_sign_off"] and not draft.mentioned:
+            raise PostRefusedError("Tag who should sign it off.", channel_id=composer.channel.pk)
+
+    def posted(self, composer, form, draft, message):  # same transaction as the post
+        if form.cleaned_data["needs_sign_off"]:
+            SignOff.objects.create(message=message, requested_by=composer.user)
+```
+
+```python
+HUDDLE_COMPOSER_EXTENSIONS = ["myapp.chat.SignOffExtension"]
+```
+
+- **Where.** `get_form(composer, data)` is asked for every composer drawn.
+  `composer` is a `ComposerContext`: `user`, `channel`, `thread` (`None` for
+  the channel composer) and `is_reply`. Return `None` to add nothing there.
+- **Posting.** The form is bound to the same POST as huddle's message form, so
+  don't name fields `text`, `mentions` or `references` (use a `prefix` if in
+  doubt). Once every form is valid, huddle opens one transaction, calls each
+  extension's `clean()`, posts the message, then calls each `posted()`.
+  `draft` holds the `text` and the picked `mentioned` people and `references`
+  tokens (`ChatService().encode()` shows what typed `@names` and codes would
+  resolve to).
+- **Refusing.** Raise `huddle.exceptions.PostRefusedError(message, **context)`
+  from `clean()` or `posted()`. Nothing is posted (a refusal in `posted()`
+  rolls the message back), no signal or broadcast goes out, and the composer
+  comes back with the message above it and every field, including yours,
+  keeping its value.
+- **Drawing.** Forms are drawn between the message box and the send button by
+  `{% composer_extensions channel thread %}` (`{% load huddle %}`) in
+  `composer.html` and `reply_composer.html`. The template gets `form`,
+  `extension` and `composer`. If you override either composer template, keep
+  that tag and `{{ form.non_field_errors }}`.
+- Only the HTML composers use extensions. `ChatService.post_message()` and the
+  REST API post without them.
+
+### Message decorations: badges and thread panels
+
+A `MessageDecorator` adds a small badge to messages and, optionally, a panel
+at the top of a thread. Lookups are batched: one `decorate_many()` call per
+page of messages, and one `decorate()` call for a single message pushed live
+over the websocket.
+
+```python
+from huddle.decorations import MessageDecorator
+
+
+class SignOffDecorator(MessageDecorator):
+    name = "sign-off"
+    template_name = "myapp/sign_off_badge.html"  # gets {{ decoration }}
+    thread_template_name = "myapp/sign_off_panel.html"
+
+    def decorate_many(self, viewer, messages):  # {message pk: value}; leave out the rest
+        sign_offs = SignOff.objects.filter(message__in=messages)
+        return {sign_off.message_id: sign_off.status_label for sign_off in sign_offs}
+
+    def decorate(self, viewer, message):  # optional: a cheaper single lookup
+        sign_off = SignOff.objects.filter(message=message).first()
+        return sign_off.status_label if sign_off else None
+
+    def decorate_thread(self, viewer, thread):  # optional: a panel atop the thread
+        return SignOff.objects.filter(message=thread).first()
+
+    def payload(self, value):  # optional: JSON for the REST API and JSON websocket
+        return {"status": value}
+```
+
+```python
+HUDDLE_MESSAGE_DECORATORS = ["myapp.chat.SignOffDecorator"]
+```
+
+- A top-level message's badges sit in its thread summary, which is redrawn
+  live whenever the thread gets a reply; a reply's sit under its text. Every
+  `MessageView` has `decorations`.
+- The thread panel is drawn under the thread header and redrawn after the
+  viewer posts a reply there. Its template gets the full context, so it can
+  hold forms (`csrf_token` is there).
+- Values are worked out per viewer, so they can depend on what the viewer may
+  see. JSON payloads carry `decorations: {name: payload}` for decorators whose
+  `payload()` isn't `None`.
+
+### Linking to a thread
+
+`?thread=<message id>` on a channel URL opens that thread beside the channel
+(a reply's id opens its thread). Build links with `huddle.links.thread_url`:
+
+```python
+from huddle.links import thread_url
+
+thread_url(message)  # /chat/c/3/?thread=41#huddle-message-41
+thread_url(message, channel_url=reverse("myapp:chat", args=[project.pk, channel.pk]))
+```
+
+If you draw the channel page yourself, include
+`huddle/components/thread_opener.html` in the `#huddle-thread` aside;
+`ChannelView` puts the thread in the context as `open_thread`.
+
 ## Customising the UI
 
 Every fragment is its own template under `huddle/components/`, and pages
@@ -324,12 +458,15 @@ project's templates directory:
 | `huddle/components/mention_results.html`, `reference_results.html` | The autocomplete options |
 | `huddle/components/sidebar.html`, `sidebar_entry.html` | Channel and DM list, unread badges |
 | `huddle/components/thread.html` | The thread side panel |
+| `huddle/components/composer_extension.html` | The default drawing of a composer extension's form |
+| `huddle/components/message_decorations.html`, `thread_decorations.html` | Where decorations are drawn |
+| `huddle/components/thread_opener.html` | Opens the `?thread=` thread on page load |
 | `huddle/components/channel_pane.html` | Channel header, timeline and composer |
 | `huddle/layout.html` | The three-column chat layout |
 
 Each message template receives a `message_view` with `message`,
 `author_name`, `html` (safe, escaped), `text` (editable), `references` (the
-objects this viewer may see), `can_edit`, `can_delete` and `is_own`. Reference
+objects this viewer may see), `decorations`, `can_edit`, `can_delete` and `is_own`. Reference
 chips have the class `huddle-reference` (`huddle-reference--unavailable` for the
 placeholder).
 
@@ -356,7 +493,7 @@ properties (`--huddle-accent`, `--huddle-border`, …) for theming.
 Messages come back with `body` (stored tokens), `text` (editable, with
 `@Name` and `#code`), `html` (rendered and safe), `mention_ids`, `references`
 (`[{kind, id, code, trigger, label, url}]`, only what this viewer may see), `author`, the timestamps,
-`reply_count`, and per-viewer `can_edit`, `can_delete` and `is_own`. To
+`reply_count`, `decorations`, and per-viewer `can_edit`, `can_delete` and `is_own`. To
 attach API-created channels to your own objects, subclass
 `huddle.api.views.ChannelViewSet` and override `get_scope()`.
 
@@ -394,6 +531,8 @@ else, so there's no HTML sanitiser to keep patched.
 | `HUDDLE_WEBSOCKET_URL` | `"/ws/huddle/"` |
 | `HUDDLE_REFERENCE_RESOLVERS` | `[]` (dotted paths to `ReferenceResolver` subclasses, each with its own `trigger`; earlier entries win conflicts) |
 | `HUDDLE_FREE_TYPED_MENTIONS` | `True` (typed `@Full Name` and `@handles` mention without picking) |
+| `HUDDLE_COMPOSER_EXTENSIONS` | `[]` (dotted paths to `ComposerExtension` subclasses) |
+| `HUDDLE_MESSAGE_DECORATORS` | `[]` (dotted paths to `MessageDecorator` subclasses) |
 
 ## Development
 

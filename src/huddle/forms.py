@@ -111,3 +111,9 @@ class DirectMessageForm(forms.Form):
         users_field = self.fields["users"]
         assert isinstance(users_field, forms.ModelMultipleChoiceField)  # noqa: S101
         users_field.queryset = get_policy().direct_message_candidates(user)
+
+
+class OpenThreadForm(forms.Form):
+    """``?thread=<message id>`` on a channel URL: the thread to open beside the channel."""
+
+    thread = forms.IntegerField(required=False, min_value=1)

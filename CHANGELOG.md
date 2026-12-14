@@ -1,6 +1,41 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.5.0 (2026-12-14)
+
+Extension points, so a host can add behaviour to chat without overriding
+huddle's templates or subclassing its views (ADR-0015). All three are off
+until configured, so existing hosts are unchanged.
+
+- **Composer extensions** (`HUDDLE_COMPOSER_EXTENSIONS`): a
+  `huddle.composer.ComposerExtension` adds a form to the message and thread
+  reply composers, per `ComposerContext` (user, channel, thread), or nothing
+  (return `None`). Its `clean()` runs before the message is posted and
+  `posted()` after, in the same transaction; either may raise the new
+  `huddle.exceptions.PostRefusedError` to refuse the post. A refused message
+  is not sent (or is rolled back), nothing is announced, and the composer
+  comes back with the reason above it and every field kept.
+- **Message decorations** (`HUDDLE_MESSAGE_DECORATORS`): a
+  `huddle.decorations.MessageDecorator` adds badges to messages
+  (`decorate_many()` once per page, `decorate()` for a single live message)
+  and a panel atop a thread (`decorate_thread()`). `MessageView.decorations`
+  holds them, and REST and websocket JSON payloads gain `decorations`.
+- **Thread deep links:** `?thread=<message id>` on a channel URL opens that
+  thread beside the channel; `huddle.links.thread_url()` builds the link.
+  `ChannelView.thread_to_open()` and the `open_thread` context variable;
+  `huddle/components/thread_opener.html` sits in the layout's thread aside.
+- Templates: `composer.html` and `reply_composer.html` show
+  `form.non_field_errors` and the new `{% composer_extensions %}` tag
+  (`{% load huddle %}`); `thread_summary.html` and `message.html` include
+  `message_decorations.html`; `thread.html` and `replied.html` include
+  `thread_decorations.html`. If you override any of these, add the new
+  includes to use the extension points.
+- `HuddleViewMixin.submit_composer()` and `huddle.composer.ComposerSubmission`
+  post a composer's forms; `ChatPayloads.message()` now uses the single-message
+  lookup.
+- New exceptions for bad settings entries: `InvalidExtensionError`,
+  `InvalidExtensionNameError`, `DuplicateExtensionNameError`.
+
+## 0.4.0 (2026-11-05)
 
 - Reference resolvers choose their trigger character (ADR-0014). Set
   `trigger = "!"` on a `ReferenceResolver` subclass and its objects are typed

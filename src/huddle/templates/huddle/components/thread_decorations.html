@@ -1,0 +1,1 @@
+<div id="huddle-thread-decorations-{{ thread.pk }}" class="huddle-thread__decorations"{% if oob %} hx-swap-oob="true"{% endif %}>{% for decoration in thread_decorations %}{% include decoration.template_name with decoration=decoration.value %}{% endfor %}</div>

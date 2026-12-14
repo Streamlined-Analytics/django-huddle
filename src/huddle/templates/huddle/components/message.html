@@ -23,5 +23,5 @@
       {% endif %}
     </div>
   {% endif %}
-  {% if not message_view.message.is_reply %}{% include "huddle/components/thread_summary.html" %}{% endif %}
+  {% if message_view.message.is_reply %}{% include "huddle/components/message_decorations.html" %}{% else %}{% include "huddle/components/thread_summary.html" %}{% endif %}
 </article>

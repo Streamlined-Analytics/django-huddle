@@ -20,3 +20,4 @@ superseded decision gets a new record.
 | [ADR-0012](0012-record-and-restore-deleted-messages.md) | Deletions are recorded in `MessageDeletion` with who deleted them; `restore_message` undoes one |
 | [ADR-0013](0013-process-messages-swapped-in-by-deduplication.md) | Messages swapped in by de-duplication are passed to `htmx.process` |
 | [ADR-0014](0014-per-resolver-reference-triggers.md) | Each resolver chooses its trigger character (`#` by default); tokens stay `<#kind:id>` |
+| [ADR-0015](0015-composer-extensions-decorations-thread-links.md) | Composer extensions (fields, refusal), message decorations (batched badges, thread panels) and `?thread=` deep links |
