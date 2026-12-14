@@ -138,3 +138,46 @@ class NothingToRestoreError(HuddleError):
 
     def __init__(self, message_id: Any) -> None:
         super().__init__(f"Message {message_id} has no deletion to restore.", message_id=message_id)
+
+
+class PostRefusedError(HuddleError):
+    """A composer extension refused a message or reply; nothing was posted.
+
+    ``message`` is shown to the sender above the composer, so write it for
+    them. Put the values that caused the refusal in ``context`` for logging.
+    """
+
+
+class InvalidExtensionError(HuddleError):
+    """An entry in an extension setting is not a subclass of the class that setting expects."""
+
+    def __init__(self, setting: str, path: str, expected: str, got: Any) -> None:
+        super().__init__(
+            f"{setting} entry {path!r} must be a {expected} subclass, got {got!r}.",
+            setting=setting,
+            path=path,
+            expected=expected,
+            got=repr(got),
+        )
+
+
+class InvalidExtensionNameError(HuddleError):
+    """A composer extension or message decorator has an empty or unusable ``name``."""
+
+    def __init__(self, extension: str, name: Any) -> None:
+        super().__init__(
+            f"Extension {extension} has name {name!r}; use letters, digits, '_' or '-'.",
+            extension=extension,
+            name=repr(name),
+        )
+
+
+class DuplicateExtensionNameError(HuddleError):
+    """Two configured composer extensions, or two message decorators, share a ``name``."""
+
+    def __init__(self, name: str, extensions: list[str]) -> None:
+        super().__init__(
+            f"Extension name {name!r} is claimed by more than one extension: {', '.join(extensions)}.",
+            name=name,
+            extensions=extensions,
+        )

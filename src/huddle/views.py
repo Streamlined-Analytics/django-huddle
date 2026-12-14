@@ -8,6 +8,10 @@ not see is a 404, never a 403 that would confirm it exists.
 Every fragment is its own template under ``huddle/components/``, so a full
 page and an htmx swap render the same markup, and a host can restyle one
 piece by overriding one small file.
+
+Posting from a composer goes through :class:`~huddle.composer.ComposerSubmission`,
+so the host's composer extensions are validated, may refuse the post, and see
+the posted message, for new messages and thread replies alike.
 """
 
 from __future__ import annotations
@@ -29,6 +33,10 @@ from django.urls import reverse
 from django.views import View
 from django.views.generic import FormView
 
+from huddle.composer import ComposerContext
+from huddle.composer import ComposerSubmission
+from huddle.composer import ExtensionForm
+from huddle.conf import get_composer_extensions
 from huddle.conf import get_policy
 from huddle.conf import get_reference_registry
 from huddle.conf import get_setting
@@ -37,6 +45,7 @@ from huddle.exceptions import InvalidReferenceIdError
 from huddle.forms import ChannelForm
 from huddle.forms import DirectMessageForm
 from huddle.forms import MessageForm
+from huddle.forms import OpenThreadForm
 from huddle.markup import display_name
 from huddle.models import Channel
 from huddle.models import ChannelMembership
@@ -138,6 +147,18 @@ class HuddleViewMixin(LoginRequiredMixin):
         data = self.request.POST if self.request.method == "POST" else None
         return MessageForm(data, channel=channel, **kwargs)
 
+    def submit_composer(
+        self, composer: ComposerContext, form: MessageForm
+    ) -> tuple[Message | None, list[ExtensionForm]]:
+        """Post ``form`` with the composer extensions' forms bound to the same POST.
+
+        Returns the posted message, or ``None`` with the errors (and any
+        refusal) left on the forms, and the bound extension forms to redraw.
+        """
+        extension_forms = get_composer_extensions().forms_for(composer, self.request.POST)
+        message = ComposerSubmission(composer, form, extension_forms, self.service).post()
+        return message, extension_forms
+
 
 class ChatHomeView(HuddleViewMixin, View):
     """Open the most recently active channel, or show the empty state."""
@@ -157,7 +178,11 @@ class ChatHomeView(HuddleViewMixin, View):
 
 
 class ChannelView(HuddleViewMixin, View):
-    """A channel's timeline. With ``?before=<id>`` it returns the next page of older messages."""
+    """A channel's timeline. With ``?before=<id>`` it returns the next page of older messages.
+
+    With ``?thread=<id>`` the page opens that thread beside the channel
+    (see :func:`huddle.links.thread_url`).
+    """
 
     def get(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         """Render the channel page (or an older page) and mark the channel read."""
@@ -178,7 +203,22 @@ class ChannelView(HuddleViewMixin, View):
         if before is not None:
             return self.chat_response("timeline_page", context)
         self.service.mark_read(self.chat_user, channel)
-        return self.chat_response("page/channel", {**context, **self.sidebar_context(channel)})
+        return self.chat_response(
+            "page/channel",
+            {**context, "open_thread": self.thread_to_open(channel), **self.sidebar_context(channel)},
+        )
+
+    def thread_to_open(self, channel: Channel) -> Message | None:
+        """The thread ``?thread=<id>`` names in this channel (a reply opens its parent's thread), if any."""
+        form = OpenThreadForm(self.request.GET)
+        if not form.is_valid() or form.cleaned_data["thread"] is None:
+            return None
+        message = (
+            Message.objects.filter(channel=channel, pk=form.cleaned_data["thread"]).select_related("parent").first()
+        )
+        if message is None:
+            return None
+        return message.parent or message
 
     def _before_message(self, channel: Channel) -> Message | None:
         before_pk = self.request.GET.get("before")
@@ -191,18 +231,15 @@ class PostMessageView(HuddleViewMixin, View):
     """Post a message to a channel, returning a fresh composer plus the message."""
 
     def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
-        """Validate and post; on error, return the composer with errors."""
+        """Validate and post; on error or refusal, return the composer with errors and its fields kept."""
         channel = self.get_channel()
         form = self.message_form(channel)
-        if not form.is_valid():
-            return self.chat_response("composer", {"channel": channel, "form": form, "can_post": True})
-        message = self.service.post_message(
-            self.chat_user,
-            channel,
-            form.cleaned_data["text"],
-            mentioned=form.cleaned_data["mentions"],
-            references=form.cleaned_data["references"],
-        )
+        message, extension_forms = self.submit_composer(ComposerContext(self.chat_user, channel), form)
+        if message is None:
+            return self.chat_response(
+                "composer",
+                {"channel": channel, "form": form, "composer_extension_forms": extension_forms, "can_post": True},
+            )
         return self.chat_response(
             "posted",
             {
@@ -234,6 +271,7 @@ class ThreadView(HuddleViewMixin, View):
             "channel": parent.channel,
             "form": form or MessageForm(channel=parent.channel),
             "can_post": get_policy().can_post(self.chat_user, parent.channel),
+            "thread_decorations": self.renderer.thread_decorations(parent),
         }
 
 
@@ -241,19 +279,19 @@ class ReplyView(ThreadView):
     """Post a reply into a thread."""
 
     def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
-        """Validate and post the reply, returning the refreshed reply composer and the reply."""
+        """Validate and post the reply, returning the refreshed reply composer, the reply and the thread's decorations.
+
+        On error or refusal, the reply composer comes back with its fields kept.
+        """
         parent = self.get_message()
         form = self.message_form(parent.channel)
-        if not form.is_valid():
-            return self.chat_response("reply_composer", {"parent": parent, "form": form, "can_post": True})
-        reply = self.service.post_message(
-            self.chat_user,
-            parent.channel,
-            form.cleaned_data["text"],
-            mentioned=form.cleaned_data["mentions"],
-            references=form.cleaned_data["references"],
-            parent=parent,
-        )
+        composer = ComposerContext(self.chat_user, parent.channel, thread=parent)
+        reply, extension_forms = self.submit_composer(composer, form)
+        if reply is None:
+            return self.chat_response(
+                "reply_composer",
+                {"parent": parent, "form": form, "composer_extension_forms": extension_forms, "can_post": True},
+            )
         return self.chat_response(
             "replied",
             {
@@ -261,6 +299,7 @@ class ReplyView(ThreadView):
                 "form": MessageForm(channel=parent.channel),
                 "can_post": True,
                 "message_view": self.renderer.message_view(reply),
+                "thread_decorations": self.renderer.thread_decorations(parent),
             },
         )
 

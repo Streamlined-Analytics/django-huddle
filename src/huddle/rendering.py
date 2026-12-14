@@ -9,6 +9,8 @@ References are re-checked here, at render time, for the viewer: someone who
 lost access to an item since a message was sent sees a neutral placeholder,
 never its label. A page of messages costs one query for the reference rows and
 one resolver ``get`` per channel and kind, however many messages it holds.
+Host decorations (badges) are looked up the same way: one batched call per
+decorator for a page, one single lookup for a message pushed live.
 """
 
 from __future__ import annotations
@@ -22,8 +24,11 @@ from django.contrib.auth import get_user_model
 from django.template.loader import render_to_string
 from django.utils.safestring import SafeString
 
+from huddle.conf import get_message_decorators
 from huddle.conf import get_policy
 from huddle.conf import get_reference_registry
+from huddle.decorations import Decoration
+from huddle.decorations import MessageDecorators
 from huddle.markup import MENTION_TOKEN
 from huddle.markup import REFERENCE_TOKEN
 from huddle.markup import MessageMarkup
@@ -44,6 +49,7 @@ class MessageView:
 
     ``text`` is the editable composer text and ``references`` the host objects
     this viewer may see in the message, in the order they appear.
+    ``decorations`` are the host's badges for it (``HUDDLE_MESSAGE_DECORATORS``).
     """
 
     message: Message
@@ -54,6 +60,7 @@ class MessageView:
     is_own: bool
     text: str = ""
     references: tuple[Reference, ...] = ()
+    decorations: tuple[Decoration, ...] = ()
 
     @property
     def pk(self) -> Any:
@@ -94,22 +101,40 @@ class ChatRenderer:
         policy: ChatPolicy | None = None,
         markup: MessageMarkup | None = None,
         references: ReferenceRegistry | None = None,
+        decorators: MessageDecorators | None = None,
     ) -> None:
         self.viewer = viewer
         self.policy = policy or get_policy()
         self.references = references if references is not None else get_reference_registry()
         self.markup = markup or MessageMarkup(self.references)
+        self.decorators = decorators if decorators is not None else get_message_decorators()
 
     def message_views(self, messages: Iterable[Message]) -> list[MessageView]:
-        """View models for ``messages``, resolving every mention and reference in bulk."""
+        """View models for ``messages``, resolving every mention, reference and decoration in bulk."""
         messages = list(messages)
-        users_by_pk = self._mentioned_users(messages)
-        references = self._references(messages)
-        return [self._message_view(message, users_by_pk, references.get(message.pk, {})) for message in messages]
+        decorations = self.decorators.for_page(self.viewer, messages) if self.decorators else {}
+        return self._message_views(messages, decorations)
 
     def message_view(self, message: Message) -> MessageView:
-        """View model for a single message."""
-        return self.message_views([message])[0]
+        """View model for a single message, with each decorator's single-message lookup."""
+        decorations = {message.pk: self.decorators.for_message(self.viewer, message)} if self.decorators else {}
+        return self._message_views([message], decorations)[0]
+
+    def thread_decorations(self, thread: Message) -> tuple[Decoration, ...]:
+        """The host's panels for the top of ``thread``'s side panel."""
+        if not self.decorators:
+            return ()
+        return self.decorators.for_thread(self.viewer, thread)
+
+    def _message_views(
+        self, messages: list[Message], decorations: dict[Any, tuple[Decoration, ...]]
+    ) -> list[MessageView]:
+        users_by_pk = self._mentioned_users(messages)
+        references = self._references(messages)
+        return [
+            self._message_view(message, users_by_pk, references.get(message.pk, {}), decorations.get(message.pk, ()))
+            for message in messages
+        ]
 
     def editable_text(self, message: Message) -> str:
         """The composer text for editing ``message``."""
@@ -156,7 +181,13 @@ class ChatRenderer:
         """Render a template with the viewer in context."""
         return render_to_string(template_name, {"viewer": self.viewer, **context})
 
-    def _message_view(self, message: Message, users_by_pk: dict[str, Any], references: ReferenceMap) -> MessageView:
+    def _message_view(
+        self,
+        message: Message,
+        users_by_pk: dict[str, Any],
+        references: ReferenceMap,
+        decorations: tuple[Decoration, ...],
+    ) -> MessageView:
         author = message.author
         return MessageView(
             message=message,
@@ -167,6 +198,7 @@ class ChatRenderer:
             is_own=message.author_id == self.viewer.pk,
             text=self.markup.to_editable(message.body, users_by_pk, references),
             references=tuple(reference for reference in references.values() if reference is not None),
+            decorations=decorations,
         )
 
     def _references(self, messages: list[Message]) -> dict[Any, ReferenceMap]:

@@ -6,6 +6,6 @@
 <div class="huddle" hx-ext="ws" ws-connect="{{ websocket_url }}" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
   <aside class="huddle-sidebar">{% include "huddle/components/sidebar.html" %}</aside>
   <main class="huddle-main">{% block huddle_main %}{% endblock %}</main>
-  <aside id="huddle-thread" class="huddle-thread" aria-live="polite"></aside>
+  <aside id="huddle-thread" class="huddle-thread" aria-live="polite">{% include "huddle/components/thread_opener.html" %}</aside>
 </div>
 {% endblock %}

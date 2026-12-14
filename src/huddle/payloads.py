@@ -40,8 +40,8 @@ class ChatPayloads:
         return [self._message(view) for view in self.renderer.message_views(messages)]
 
     def message(self, message: Message) -> dict[str, Any]:
-        """One message."""
-        return self.messages([message])[0]
+        """One message, with each decorator's single-message lookup."""
+        return self._message(self.renderer.message_view(message))
 
     def channels(self, entries: list[ChannelEntry]) -> list[dict[str, Any]]:
         """Sidebar entries as channel dicts."""
@@ -64,6 +64,12 @@ class ChatPayloads:
             "created_at": _iso(channel.created_at),
         }
 
+    @staticmethod
+    def _decorations(view: MessageView) -> dict[str, Any]:
+        """Each decorator's JSON for the message, keyed by decorator name; decorators without JSON are left out."""
+        payloads = ((decoration.name, decoration.payload()) for decoration in view.decorations)
+        return {name: payload for name, payload in payloads if payload is not None}
+
     def _message(self, view: MessageView) -> dict[str, Any]:
         message = view.message
         deleted = message.is_deleted
@@ -77,6 +83,7 @@ class ChatPayloads:
             "html": "" if deleted else str(view.html),
             "mention_ids": sorted(self.renderer.markup.mentioned_pks(message.body)),
             "references": [reference.as_dict() for reference in view.references],
+            "decorations": self._decorations(view),
             "created_at": _iso(message.created_at),
             "edited_at": _iso(message.edited_at),
             "deleted_at": _iso(message.deleted_at),
