@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+Live updates are best-effort, and can no longer stop signals (ADR-0016).
+
+- **A channel layer that is down no longer fails the write.**
+  `Broadcaster` catches a failed `group_send`, logs it as
+  `huddle.broadcast.failed` with `group`, `event_type`, `action`,
+  `message_id`, `channel_id` and `thread_id`, and carries on. Previously a
+  Redis blip while someone posted saved the message but returned a 500 and
+  skipped the signals.
+- **Signals go before broadcasts.** After a post, `message_posted`,
+  `user_mentioned`, `reference_added` and `thread_replied` are sent before
+  the `created` broadcast and sidebar updates; edits, deletions and restores
+  likewise signal first. Hosts' receivers therefore run before connected
+  pages are told about the message.
+- **After-commit steps are robust.** The signals and the broadcast are
+  separate `transaction.on_commit(..., robust=True)` callbacks, so an
+  exception in a host receiver is logged by Django
+  (`django.db.backends.base`) instead of reaching the request, and the
+  broadcast still goes out. A receiver that raised used to turn the request
+  into a 500 after the message was saved.
+
 ## 0.5.0 (2026-12-14)
 
 Extension points, so a host can add behaviour to chat without overriding
