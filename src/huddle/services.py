@@ -1,9 +1,15 @@
 """Every chat write goes through :class:`ChatService`.
 
 The service checks the policy, keeps denormalised counters and read state in
-step, and — once the transaction commits — broadcasts to websockets and sends
-the public signals. Views and host code should call it rather than writing
-huddle models directly.
+step, and — once the transaction commits — sends the public signals and then
+broadcasts to websockets. Views and host code should call it rather than
+writing huddle models directly.
+
+Each after-commit step is registered robustly and signals go before
+broadcasts: the write has already committed, so a failing step (a host's
+receiver, or a channel layer that is down) is logged rather than raised, and
+cannot stop the steps after it. Host receivers therefore always hear about a
+message even when live updates are unavailable.
 
 Encoding a message is a service job, not a markup job, because it needs the
 database: picked mentions are limited to ``mentionable_users``, free-typed
@@ -18,6 +24,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections import defaultdict
+from collections.abc import Callable
 from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field
@@ -215,7 +222,8 @@ class ChatService:
             Channel.objects.filter(pk=channel.pk).update(last_message_at=now)
             if parent is not None:
                 self._record_reply(parent, user, new_mentions, now)
-            transaction.on_commit(lambda: self._announce_post(message, new_mentions, new_references))
+            _after_commit(lambda: self._signal_post(message, new_mentions, new_references))
+            _after_commit(lambda: self._broadcast_post(message))
         return message
 
     def edit_message(
@@ -246,7 +254,8 @@ class ChatService:
             new_references = self._record_references(message, encoded.references)
             if message.parent is not None:
                 self._follow_thread(message.parent, new_mentions)
-            transaction.on_commit(lambda: self._announce_edit(message, new_mentions, new_references))
+            _after_commit(lambda: self._signal_edit(message, new_mentions, new_references))
+            _after_commit(lambda: self._broadcast(message, "updated"))
         return message
 
     def encode(  # noqa: PLR0913 - keyword-only options of a public method
@@ -322,10 +331,10 @@ class ChatService:
             message.save(update_fields=["body", "deleted_at"])
             message.mentions.all().delete()
             message.references.all().delete()
-            transaction.on_commit(lambda: self._broadcast(message, "deleted"))
-            transaction.on_commit(
+            _after_commit(
                 lambda: signals.message_deleted.send(sender=Message, message=message, deletion=deletion, user=user)
             )
+            _after_commit(lambda: self._broadcast(message, "deleted"))
         logger.info(
             "huddle.message.deleted",
             extra={"message_id": message.pk, "channel_id": message.channel_id, "user_id": user.pk},
@@ -352,10 +361,10 @@ class ChatService:
             deletion.restored_by = user
             deletion.restored_at = timezone.now()
             deletion.save(update_fields=["restored_by", "restored_at"])
-            transaction.on_commit(lambda: self._broadcast(message, "updated"))
-            transaction.on_commit(
+            _after_commit(
                 lambda: signals.message_restored.send(sender=Message, message=message, deletion=deletion, user=user)
             )
+            _after_commit(lambda: self._broadcast(message, "updated"))
         logger.info(
             "huddle.message.restored",
             extra={"message_id": message.pk, "deletion_id": deletion.pk, "user_id": user.pk},
@@ -496,15 +505,12 @@ class ChatService:
             ignore_conflicts=True,
         )
 
-    def _announce_post(
+    def _signal_post(
         self,
         message: Message,
         new_mentions: list[Any],
         new_references: list[tuple[MessageReference, Reference]],
     ) -> None:
-        self._broadcast(message, "created")
-        member_ids = list(message.channel.memberships.values_list("user_id", flat=True))
-        self.broadcaster.channel_activity(channel_id=message.channel_id, user_ids=member_ids)
         signals.message_posted.send(Message, message=message, channel=message.channel, author=message.author)
         self._send_mentions(message, new_mentions)
         self._send_references(message, new_references)
@@ -518,13 +524,17 @@ class ChatService:
                 recipients=[participant.user for participant in recipients],
             )
 
-    def _announce_edit(
+    def _broadcast_post(self, message: Message) -> None:
+        self._broadcast(message, "created")
+        member_ids = list(message.channel.memberships.values_list("user_id", flat=True))
+        self.broadcaster.channel_activity(channel_id=message.channel_id, user_ids=member_ids)
+
+    def _signal_edit(
         self,
         message: Message,
         new_mentions: list[Any],
         new_references: list[tuple[MessageReference, Reference]],
     ) -> None:
-        self._broadcast(message, "updated")
         self._send_mentions(message, new_mentions)
         self._send_references(message, new_references)
 
@@ -543,6 +553,11 @@ class ChatService:
             channel_id=message.channel_id,
             thread_id=message.parent_id,
         )
+
+
+def _after_commit(callback: Callable[[], Any]) -> None:
+    """Run ``callback`` once the transaction commits; if it raises, Django logs the error and carries on."""
+    transaction.on_commit(callback, robust=True)
 
 
 def _typed_keys(candidate: Any, handles: set[str], lowered_text: str) -> set[str]:

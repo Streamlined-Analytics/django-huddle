@@ -297,7 +297,17 @@ has a `.context` dict for structured logging.
 
 ## Signals: notifications and integrations
 
-Signals are sent **after the transaction commits**:
+Signals are sent **after the transaction commits**, before the live
+websocket broadcast. Broadcasting is best-effort: if the channel layer is
+unreachable, the failure is logged as `huddle.broadcast.failed` (with
+`group`, `event_type`, `action`, `message_id`, `channel_id` and `thread_id`
+fields) and the request still succeeds, so signals always fire. Each
+after-commit step runs as a robust `on_commit` callback, so an exception in
+your receiver is logged by Django (`django.db.backends.base`) rather than
+raised into the request, and doesn't stop the broadcast. Within one step,
+receivers still run in order and a raising receiver stops the ones after it
+(`message_posted`, then `user_mentioned`, `reference_added` and
+`thread_replied`), so catch and log in receivers that may fail.
 
 | Signal | Arguments |
 |---|---|

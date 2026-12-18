@@ -30,7 +30,14 @@ def user_group(user_id: Any) -> str:
 
 
 class Broadcaster:
-    """Send huddle events to channel-layer groups. A no-op when no channel layer is configured."""
+    """Send huddle events to channel-layer groups. A no-op when no channel layer is configured.
+
+    Broadcasting is best-effort: it runs after the write has committed, so a
+    channel layer that is down (Redis restarting, a network blip) must not
+    turn a saved message into an error for the person who sent it. A failed
+    send is logged with its group and event fields and never raised; open
+    pages catch up on their next reload or event.
+    """
 
     def message_changed(self, *, action: str, message_id: Any, channel_id: Any, thread_id: Any | None) -> None:
         """Tell viewers of a channel that a message was created, updated or deleted."""
@@ -55,4 +62,19 @@ class Broadcaster:
         if layer is None:
             logger.debug("huddle.broadcast.skipped", extra={"group": group, "reason": "no_channel_layer"})
             return
-        async_to_sync(layer.group_send)(group, event)
+        try:
+            async_to_sync(layer.group_send)(group, event)
+        except Exception:
+            logger.exception("huddle.broadcast.failed", extra=_failure_fields(group, event))
+
+
+def _failure_fields(group: str, event: dict[str, Any]) -> dict[str, Any]:
+    """The log fields for a failed send: its group and the ids the event carried."""
+    return {
+        "group": group,
+        "event_type": event["type"],
+        "action": event.get("action"),
+        "message_id": event.get("message_id"),
+        "channel_id": event.get("channel_id"),
+        "thread_id": event.get("thread_id"),
+    }

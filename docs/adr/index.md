@@ -21,3 +21,4 @@ superseded decision gets a new record.
 | [ADR-0013](0013-process-messages-swapped-in-by-deduplication.md) | Messages swapped in by de-duplication are passed to `htmx.process` |
 | [ADR-0014](0014-per-resolver-reference-triggers.md) | Each resolver chooses its trigger character (`#` by default); tokens stay `<#kind:id>` |
 | [ADR-0015](0015-composer-extensions-decorations-thread-links.md) | Composer extensions (fields, refusal), message decorations (batched badges, thread panels) and `?thread=` deep links |
+| [ADR-0016](0016-best-effort-broadcasts-after-signals.md) | Live broadcasts are best-effort, sent after the signals, from separate robust on-commit callbacks |
