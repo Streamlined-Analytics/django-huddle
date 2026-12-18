@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 (2026-12-18)
 
 Live updates are best-effort, and can no longer stop signals (ADR-0016).
 
